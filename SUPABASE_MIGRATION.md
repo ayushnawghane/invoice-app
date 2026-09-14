@@ -1,238 +1,52 @@
-# Next.js Invoice App - Supabase Migration Complete
+# Architecture & Schema Reference
 
-## ✅ What Changed
+This app has no MySQL/legacy backend left to migrate from — this document instead explains how the Supabase side is structured, since it's the source of truth for auth, tenancy, and permissions. The full DDL lives in [`supabase-schema.sql`](supabase-schema.sql); this is the "why", that file is the "what".
 
-Your Invoice App has been successfully migrated from **MySQL/PlanetScale** to **Supabase (PostgreSQL)**.
+## Auth
 
-## 📊 Migration Summary
+Supabase Auth (`auth.users`) handles sign-in — email/password today, Google OAuth is wired into the login UI but disabled pending credentials. A Postgres trigger (`handle_new_user`, fires `after insert on auth.users`) auto-creates a matching row in `public.profiles` for every new auth user.
 
-| Component | Before | After |
-|------------|---------|--------|
-| **Database** | MySQL | PostgreSQL (Supabase) |
-| **Client** | mysql2 | @supabase/supabase-js |
-| **Hosting** | PlanetScale (paid) | Supabase (free!) |
-| **Hosting Cost** | $5+/month | **$0 (FREE)** |
-| **Auth** | JWT | JWT (with Supabase DB) |
-| **Free Tier** | ❌ No longer free | ✅ 500MB DB + 50MB storage |
+## Tenancy: companies → everything else
 
----
+`companies` is the tenant. Every other business table (`company_masters`, `clients`, `invoices`, `invoice_items`, `invoice_versions`, `audit_logs`) carries a `company_id` foreign key, and `profiles.company_id` ties a user to exactly one company. Row Level Security enforces the boundary everywhere via a helper function:
 
-## 🚀 Quick Deploy Steps
-
-### 1. Create Supabase Project (FREE)
-
-1. Go to [supabase.com](https://supabase.com) - **No credit card needed**
-2. Click "Start your project"
-3. Create a project (takes ~2 minutes)
-4. Get credentials from **Settings → API**
-
-### 2. Run Database Schema
-
-In Supabase SQL Editor, run `supabase-schema.sql`
-
-This creates:
-- `users` table
-- `invoices` table
-- `invoice_versions` table
-- `audit_logs` table
-- All indexes and constraints
-- Row Level Security policies
-
-### 3. Deploy to Vercel
-
-```bash
-cd nextjs-app
-git init
-git add .
-git commit -m "Invoice App with Supabase"
-git remote add origin <your-github-repo>
-git push -u origin main
+```sql
+create function get_my_company_id() returns uuid
+  as $$ select company_id from profiles where id = auth.uid() $$;
 ```
 
-Then:
-1. Go to vercel.com
-2. Import repository
-3. Add environment variables:
-   - `NEXT_PUBLIC_SUPABASE_URL`
-   - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
-   - `JWT_SECRET`
-   - `NODE_ENV=production`
-4. Deploy! 🚀
+Every RLS policy is, at minimum, `company_id = get_my_company_id()`.
 
----
+## Roles
 
-## 🔑 Environment Variables
+Two roles only, `profiles.role`: `'admin' | 'member'`.
 
-### Local (`.env.local`)
+- **admin** — the only role-gated things in the app: inviting/removing teammates and changing roles (`/users`), and reading the audit log (`/audit-log`). Also the only role that can update the `companies` row itself.
+- **member** — everything else (masters, clients, invoices: full create/edit/delete/status-change) is open to any authenticated company member, no role check. This is intentional — there's no "read-only" role.
 
-```env
-NEXT_PUBLIC_SUPABASE_URL=https://your-project-id.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-key
-JWT_SECRET=dev-secret
-NODE_ENV=development
-```
+The signer-up who creates a company (via the onboarding RPC) always becomes `admin`. Invited users get whatever role the inviting admin picked, carried through `auth.users.raw_user_meta_data` (`invited_company_id`, `invited_role`) and read by `handle_new_user`.
 
-### Production (Vercel)
+## Inviting teammates
 
-```env
-NEXT_PUBLIC_SUPABASE_URL=https://your-project-id.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJhbGc...
-JWT_SECRET=secure-random-string-here
-NODE_ENV=production
-```
+`admin.inviteUserByEmail` (Supabase Auth's built-in admin API) sends the invite email — no third-party email service needed, just the `SUPABASE_SERVICE_ROLE_KEY` server-side (see `app/api/invites/route.ts` and `lib/supabase/admin.ts`, which is guarded with the `server-only` package). The invited user's `company_id`/`role` are baked into their `auth.users` row at invite time via `raw_user_meta_data`, so by the time they click the email link and land on `/auth/set-password`, `handle_new_user` has already attached them to the right company.
 
----
+## Masters, Clients, Invoices
 
-## 📁 Files Changed
+- **`company_masters`** — the issuer/seller profile printed on invoices (business name, address, GSTIN, PAN, bank details, signatory). A company usually has one; the schema allows more (e.g. multiple GST registrations).
+- **`clients`** — reusable buyer profiles. Optional — an invoice can carry a one-off buyer instead.
+- **`invoices`** — header fields (number, dates, GST mode/rates, totals, status) plus two **frozen JSON snapshots**, `seller_snapshot` and `buyer_snapshot`, captured at save time. These exist so editing a Master or Client later never rewrites history on past invoices.
+- **`invoice_items`** — normalized line items (not a JSON blob), so audits/reports can actually query them.
+- **`invoice_versions`** — a full snapshot written on every create/edit, powering the version-history view.
+- **`html_content`** — the invoice's canonical rendered HTML (see `lib/invoiceTemplate.tsx`), generated server-side via `app/api/render-invoice/route.ts` and stored on the invoice row. It's what "Download PDF" rasterizes client-side, and what future re-downloads use — no need to re-render from scratch.
 
-### ✅ Updated
+## Why two RPCs instead of plain inserts
 
-- `package.json` - Added @supabase/supabase-js, removed mysql2
-- `lib/supabase.ts` - New Supabase client
-- `lib/models/User.ts` - Uses Supabase queries
-- `lib/models/Invoice.ts` - Uses Supabase queries
-- `lib/models/AuditLog.ts` - Uses Supabase queries
-- `.env.local` - Supabase variables
-- `.env.example` - Supabase variables
-- `VERCEL_DEPLOYMENT.md` - Supabase instructions
-- `README.md` - Updated with Supabase
+`create_invoice(p_invoice, p_items)` and `update_invoice(p_invoice_id, p_invoice, p_items, ...)` are `SECURITY DEFINER` Postgres functions that: atomically bump the company's invoice-number sequence, insert the invoice row, insert all line items, write an `invoice_versions` snapshot, and write an `audit_logs` row — all in one transaction. Doing this as separate client-side calls would risk partial writes (e.g. an invoice with no items) and a race condition on the invoice-number counter under concurrent creates.
 
-### ✅ New
+## Invoice numbering
 
-- `supabase-schema.sql` - PostgreSQL schema
+`companies.next_invoice_seq` is an integer counter, incremented atomically inside `create_invoice` (`UPDATE ... SET next_invoice_seq = next_invoice_seq + 1 RETURNING`), formatted as `INV-0001`, `INV-0002`, etc. This avoids both the race condition and the numeric-vs-text sorting bug that a naive "look up the last invoice number" approach has once you pass 4 digits.
 
-### ❌ Removed (but can be deleted)
+## Audit log
 
-- `lib/db.ts` - MySQL connection pool (replaced by Supabase)
-
----
-
-## 🔄 Data Migration (Optional)
-
-If you have data in MySQL:
-
-1. Export from MySQL:
-```bash
-mysqldump -u root -p invoice_app > backup.sql
-```
-
-2. Convert to PostgreSQL (use tool like pgloader or manual)
-3. Import to Supabase
-
-**Or**: Start fresh - the app will generate new invoices!
-
----
-
-## 🆚 Supabase vs PlanetScale
-
-| Feature | PlanetScale | Supabase |
-|---------|-------------|-----------|
-| **Free Tier** | ❌ Removed | ✅ 500MB + 50MB storage |
-| **Database** | MySQL | PostgreSQL |
-| **SSL** | Required | Built-in |
-| **Backups** | Paid tier | ✅ 7 days (free) |
-| **Auth** | ❌ No | ✅ Built-in |
-| **Storage** | ❌ No | ✅ 50MB |
-| **Real-time** | ❌ No | ✅ Yes |
-| **CLI** | ❌ No | ✅ Yes |
-| **Row Security** | ❌ No | ✅ RLS |
-
----
-
-## 🎯 Key Benefits of Supabase
-
-### 1. **100% Free**
-- 500MB database
-- 50MB file storage
-- 7-day backups
-- No credit card needed
-
-### 2. **Better Database**
-- PostgreSQL > MySQL
-- UUID support (better IDs)
-- JSONB for flexible data
-- Full-text search
-
-### 3. **Security**
-- Row Level Security (RLS)
-- Built-in authentication
-- SSL always on
-- GDPR compliant
-
-### 4. **Developer Experience**
-- SQL Editor in browser
-- Table Editor (GUI)
-- Real-time logs
-- Great documentation
-
-### 5. **Future-Proof**
-- Easy to upgrade to Supabase Auth
-- Can add real-time features
-- Built-in file storage
-- Edge functions
-
----
-
-## 📚 Documentation
-
-- **Full Deployment Guide**: [VERCEL_DEPLOYMENT.md](../VERCEL_DEPLOYMENT.md)
-- **Supabase Docs**: https://supabase.com/docs
-- **Next.js Docs**: https://nextjs.org/docs
-
----
-
-## 🛠️ Troubleshooting
-
-### "SupabaseClientError: Invalid API key"
-- Check `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY`
-- Get fresh keys from Supabase dashboard
-
-### "Table 'users' does not exist"
-- Run `supabase-schema.sql` in Supabase SQL Editor
-- Check Table Editor to verify tables exist
-
-### "Connection refused"
-- Verify Supabase project is active (check dashboard)
-- Check you're using anon key, not service_role key
-
-### PDF generation fails
-- Works on Vercel with @react-pdf/renderer
-- Check server logs in Vercel dashboard
-
----
-
-## 🚢 Production Checklist
-
-- [ ] Supabase project created
-- [ ] Database schema run in SQL Editor
-- [ ] Environment variables set in Vercel
-- [ ] JWT_SECRET is secure and unique
-- [ ] Domain configured (optional)
-- [ ] First admin user created
-- [ ] Test invoice created
-- [ ] PDF download tested
-- [ ] Backups enabled (automatic on Supabase)
-
----
-
-## 💡 Next Steps
-
-1. **Deploy now** - It's 100% free!
-2. **Create invoices** - Test all features
-3. **Add branding** - Customize colors/logo
-4. **Enable Auth** - Upgrade to Supabase Auth (optional)
-5. **Add real-time** - Live invoice updates (optional)
-
----
-
-## ✨ Summary
-
-**Your Invoice App is now:**
-- 🚀 **Next.js 14** - Latest features
-- 🗄️ **Supabase** - Free PostgreSQL
-- 🌐 **Vercel** - Free hosting
-- 💰 **100% FREE** - No credit card needed
-- 🔒 **Secure** - RLS + HTTPS
-- 📈 **Scalable** - Ready to grow
-
-**Go live in 5 minutes!** 🎉
+`audit_logs` records: company/master/client creation & edits, invoice create/update/status-change/PDF-download/delete/restore, and teammate invites. Admin-only to view (`/audit-log`), matching the "admin manages the team, sees the trail" split described above.

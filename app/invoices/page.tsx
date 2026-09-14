@@ -1,233 +1,140 @@
-'use client';
+import Link from 'next/link';
+import { createClient } from '@/lib/supabase/server';
+import { Card, CardBody } from '@/components/ui/Card';
+import { Button } from '@/components/ui/Button';
+import { StatusBadge } from '@/components/ui/Badge';
+import InvoiceSearchBox from '@/components/InvoiceSearchBox';
+import { formatCurrency, formatDate } from '@/lib/utils';
+import type { Invoice, InvoiceStatus } from '@/lib/types';
 
-import { useEffect, useState } from 'react';
-import { useAuth } from '@/contexts/AuthContext';
-import Header from '@/components/Header';
-import Footer from '@/components/Footer';
-
-interface Invoice {
-  id: string;
-  invoice_number: string;
-  client_name: string;
-  status: 'draft' | 'finalized' | 'paid' | 'cancelled';
-  total: number;
-  invoice_date: string;
-  due_date: string;
+interface SearchParams {
+  status?: string;
+  search?: string;
 }
 
-export default function InvoicesPage() {
-  const { loading, isAdmin, isAccountant, isViewer } = useAuth();
-  const [invoices, setInvoices] = useState<Invoice[]>([]);
-  const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState('');
+export default async function InvoicesPage({ searchParams }: { searchParams: SearchParams }) {
+  const supabase = createClient();
 
-  useEffect(() => {
-    fetchInvoices();
-  }, [page, search, status]);
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  const { data: me } = user
+    ? await supabase.from('profiles').select('role').eq('id', user.id).single()
+    : { data: null };
+  const isAdmin = me?.role === 'admin';
 
-  const fetchInvoices = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const params = new URLSearchParams({
-        page: page.toString(),
-        search,
-        status,
-      });
+  let query = supabase
+    .from('invoices')
+    .select('*')
+    .is('deleted_at', null)
+    .order('created_at', { ascending: false });
 
-      const response = await fetch(`/api/invoices?${params}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        setInvoices(data.invoices);
-        setTotalPages(Math.ceil(data.total / data.limit));
-      }
-    } catch (error) {
-      console.error('Failed to fetch invoices:', error);
-    }
-  };
-
-  const handleDelete = async (id: string) => {
-    if (!confirm('Are you sure you want to delete this invoice?')) return;
-
-    try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`/api/invoices/${id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-
-      if (response.ok) {
-        fetchInvoices();
-      }
-    } catch (error) {
-      console.error('Failed to delete invoice:', error);
-    }
-  };
-
-  const getStatusColor = (status: string) => {
-    const colors: Record<string, string> = {
-      draft: 'bg-gray-100 text-gray-800',
-      finalized: 'bg-blue-100 text-blue-800',
-      paid: 'bg-green-100 text-green-800',
-      cancelled: 'bg-red-100 text-red-800',
-    };
-    return colors[status] || 'bg-gray-100 text-gray-800';
-  };
-
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
-      </div>
+  const VALID_STATUSES: InvoiceStatus[] = ['draft', 'finalized', 'paid', 'cancelled'];
+  if (searchParams.status && (VALID_STATUSES as string[]).includes(searchParams.status)) {
+    query = query.eq('status', searchParams.status as InvoiceStatus);
+  }
+  if (searchParams.search) {
+    const term = searchParams.search.replace(/[,%]/g, '');
+    query = query.or(
+      `invoice_number.ilike.%${term}%,buyer_snapshot->>name.ilike.%${term}%,notes.ilike.%${term}%`
     );
   }
 
+  const { data: invoices } = await query;
+  const list = (invoices ?? []) as Invoice[];
+
+  const STATUS_FILTERS: { label: string; value: string }[] = [
+    { label: 'All', value: '' },
+    { label: 'Draft', value: 'draft' },
+    { label: 'Finalized', value: 'finalized' },
+    { label: 'Paid', value: 'paid' },
+    { label: 'Cancelled', value: 'cancelled' },
+  ];
+
   return (
-    <div className="min-h-screen flex flex-col bg-gray-50">
-      <Header />
-      <main className="flex-1 py-8">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex justify-between items-center mb-6">
-            <h1 className="text-3xl font-bold text-gray-900">Invoices</h1>
-            {(isAdmin || isAccountant) && (
-              <a
-                href="/invoices/new"
-                className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700"
-              >
-                New Invoice
-              </a>
-            )}
-          </div>
-
-          <div className="bg-white shadow rounded-lg p-6">
-            <div className="flex gap-4 mb-6">
-              <input
-                type="text"
-                placeholder="Search invoices..."
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  setPage(1);
-                }}
-                className="flex-1 px-4 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-              <select
-                value={status}
-                onChange={(e) => {
-                  setStatus(e.target.value);
-                  setPage(1);
-                }}
-                className="px-4 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-              >
-                <option value="">All Status</option>
-                <option value="draft">Draft</option>
-                <option value="finalized">Finalized</option>
-                <option value="paid">Paid</option>
-                <option value="cancelled">Cancelled</option>
-              </select>
-            </div>
-
-            {invoices.length === 0 ? (
-              <p className="text-center text-gray-500 py-8">No invoices found</p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="min-w-full divide-y divide-gray-200">
-                  <thead>
-                    <tr>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Invoice #
-                      </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Client
-                      </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Date
-                      </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Status
-                      </th>
-                      <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Total
-                      </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Actions
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="bg-white divide-y divide-gray-200">
-                    {invoices.map((invoice) => (
-                      <tr key={invoice.id}>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-blue-600">
-                          <a href={`/invoices/${invoice.id}`}>{invoice.invoice_number}</a>
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
-                          {invoice.client_name}
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                          {new Date(invoice.invoice_date).toLocaleDateString()}
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap">
-                          <span className={`px-2 py-1 inline-flex text-xs leading-5 font-semibold rounded-full ${getStatusColor(invoice.status)}`}>
-                            {invoice.status}
-                          </span>
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 text-right">
-                          ${invoice.total.toFixed(2)}
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
-                          <a href={`/invoices/${invoice.id}`} className="text-blue-600 hover:text-blue-900 mr-3">
-                            View
-                          </a>
-                          {(isAdmin || isAccountant) && (
-                            <>
-                              <a href={`/invoices/${invoice.id}/edit`} className="text-indigo-600 hover:text-indigo-900 mr-3">
-                                Edit
-                              </a>
-                              <button
-                                onClick={() => handleDelete(invoice.id)}
-                                className="text-red-600 hover:text-red-900"
-                              >
-                                Delete
-                              </button>
-                            </>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {totalPages > 1 && (
-              <div className="flex justify-center mt-6 gap-2">
-                <button
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  disabled={page === 1}
-                  className="px-4 py-2 border border-gray-300 rounded-md disabled:opacity-50"
-                >
-                  Previous
-                </button>
-                <span className="px-4 py-2">
-                  Page {page} of {totalPages}
-                </span>
-                <button
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  disabled={page === totalPages}
-                  className="px-4 py-2 border border-gray-300 rounded-md disabled:opacity-50"
-                >
-                  Next
-                </button>
-              </div>
-            )}
-          </div>
+    <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold text-slate-900">Invoices</h1>
+          <p className="mt-1 text-sm text-slate-500">Track, edit and audit every invoice you&apos;ve issued.</p>
         </div>
-      </main>
-      <Footer />
+        <div className="flex items-center gap-2">
+          {isAdmin && (
+            <Link href="/invoices/trash">
+              <Button variant="secondary">Trash</Button>
+            </Link>
+          )}
+          <Link href="/invoices/new">
+            <Button>New invoice</Button>
+          </Link>
+        </div>
+      </div>
+
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          {STATUS_FILTERS.map((f) => {
+            const params = new URLSearchParams();
+            if (f.value) params.set('status', f.value);
+            if (searchParams.search) params.set('search', searchParams.search);
+            const href = params.toString() ? `/invoices?${params.toString()}` : '/invoices';
+            return (
+              <Link
+                key={f.value}
+                href={href}
+                className={`rounded-full px-3 py-1.5 text-sm font-medium ${
+                  (searchParams.status ?? '') === f.value
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-white text-slate-600 border border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                {f.label}
+              </Link>
+            );
+          })}
+        </div>
+        <InvoiceSearchBox initialValue={searchParams.search} />
+      </div>
+
+      {list.length === 0 ? (
+        <Card>
+          <CardBody className="py-12 text-center text-sm text-slate-500">No invoices found.</CardBody>
+        </Card>
+      ) : (
+        <Card className="overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th className="px-4 py-3">Invoice</th>
+                  <th className="px-4 py-3">Buyer</th>
+                  <th className="px-4 py-3">Date</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3 text-right">Total</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {list.map((inv) => (
+                  <tr key={inv.id} className="hover:bg-slate-50">
+                    <td className="px-4 py-3">
+                      <Link href={`/invoices/${inv.id}`} className="font-medium text-slate-900 hover:underline">
+                        {inv.invoice_number}
+                      </Link>
+                    </td>
+                    <td className="px-4 py-3 text-slate-600">{inv.buyer_snapshot?.name ?? '—'}</td>
+                    <td className="px-4 py-3 text-slate-600">{formatDate(inv.invoice_date)}</td>
+                    <td className="px-4 py-3">
+                      <StatusBadge status={inv.status as InvoiceStatus} />
+                    </td>
+                    <td className="px-4 py-3 text-right font-medium text-slate-900">
+                      {formatCurrency(inv.total, inv.currency)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
     </div>
   );
 }

@@ -1,175 +1,91 @@
-# Invoice App - Next.js Version
+# InvoiceGuru
 
-A full-stack invoicing application built with Next.js, Supabase (PostgreSQL), and deployed on Vercel.
+A multi-company GST invoicing app: every company keeps its own reusable business profile ("Master") — name, address, GSTIN, bank details — and issues, tracks, and audits invoices against it. Built with Next.js (App Router), Supabase (Postgres + Auth), and installable as a PWA for mobile use.
 
-## 🚀 Quick Start for Free Vercel Deployment
+## Features
 
-Follow complete deployment guide: **[VERCEL_DEPLOYMENT.md](../VERCEL_DEPLOYMENT.md)**
+- **Supabase Auth** — email/password today; a Google sign-in button is wired up and ready to enable once OAuth credentials are configured.
+- **Company-centric multi-tenancy** — one company per account, with two roles: `admin` (manages teammates via email invite, sees the audit log) and everyone else, who has full day-to-day access (masters, clients, invoices — no per-action role gating).
+- **Company Masters** — one or more issuer profiles (business name, address, GSTIN, PAN, bank details, signatory) used as the "seller" on every invoice.
+- **Clients** — reusable buyer profiles, or type a one-off buyer per invoice.
+- **Invoices** — dynamic line items, a live preview while editing, GST as either a standard slab (0/5/12/18/28%, auto-split into CGST+SGST for same-state or IGST for inter-state) or a custom percentage, full edit history (`invoice_versions`), status tracking (draft → finalized → paid/cancelled), soft-delete with a Trash/Restore view.
+- **PDF export** — the invoice is rendered to a self-contained HTML document server-side and stored (`invoices.html_content`); "Download PDF" rasterizes that stored HTML client-side (html2canvas + jsPDF), so it works offline once the page has loaded.
+- **Audit log** — every create/update/status-change/PDF-download/restore is recorded, viewable by admins.
+- **PWA** — installable on mobile via `next-pwa` + `public/manifest.json`.
 
-## 📋 Features
+## Tech stack
 
-- User authentication with JWT tokens
-- Role-based access control (Admin, Accountant, Viewer)
-- Create, edit, and delete invoices
-- PDF generation for invoices
-- Invoice versioning and history
-- Audit logging
-- Search and filter invoices
-- Responsive design with Tailwind CSS
-- **100% FREE** deployment on Vercel + Supabase
+- Next.js 14 (App Router) + TypeScript + Tailwind CSS
+- Supabase: Postgres, Auth (`@supabase/ssr`), Row Level Security, Postgres functions (RPCs) for atomic invoice writes
+- Framer Motion for UI motion
+- html2canvas + jsPDF for client-side PDF export
+- next-pwa for the installable app shell
 
-## 🛠️ Tech Stack
+## Setup
 
-- **Frontend**: Next.js 14 (App Router), React 18, Tailwind CSS
-- **Backend**: Next.js API Routes
-- **Database**: Supabase (PostgreSQL) - **FREE**
-- **Authentication**: JWT tokens
-- **PDF Generation**: @react-pdf/renderer
-- **Deployment**: Vercel (free tier)
+### 1. Create a Supabase project
 
-## 📦 Installation
+Create a project at [supabase.com](https://supabase.com), then open the SQL Editor and run everything in [`supabase-schema.sql`](supabase-schema.sql). It creates the schema, Row Level Security policies, and two Postgres functions (`create_invoice`, `update_invoice`) that the app calls via `supabase.rpc(...)`.
 
-```bash
-cd nextjs-app
-npm install
-```
+### 2. Environment variables
 
-## 🔧 Configuration
-
-Create a `.env.local` file:
+Create `.env.local`:
 
 ```env
 NEXT_PUBLIC_SUPABASE_URL=https://your-project-id.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-key-here
-JWT_SECRET=your-jwt-secret
+NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-or-publishable-key
+
+# Server-only — required for the "Invite teammate" feature on /users.
+# Settings -> API -> service_role key in your Supabase project.
+SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
+
 NODE_ENV=development
 ```
 
-## 🏃 Running Locally
+`SUPABASE_SERVICE_ROLE_KEY` is never sent to the browser — it's only read in `lib/supabase/admin.ts`, which is imported exclusively by server-only route handlers (guarded with the `server-only` package so it can't accidentally end up in a client bundle).
+
+### 3. Install and run
 
 ```bash
+npm install
 npm run dev
 ```
 
-Visit `http://localhost:3000`
+Visit `http://localhost:3000`. First visit → register → you're walked through onboarding, which creates your company and its first Master in one step.
 
-## 🏗️ Project Structure
+## Project structure
 
 ```
-nextjs-app/
-├── app/
-│   ├── api/
-│   │   ├── auth/
-│   │   │   ├── login/
-│   │   │   ├── register/
-│   │   │   └── me/
-│   │   ├── invoices/
-│   │   │   ├── [id]/
-│   │   │   │   ├── pdf/
-│   │   │   │   ├── restore/
-│   │   │   │   ├── versions/
-│   │   │   │   ├── edit/
-│   │   │   │   └── page.tsx
-│   │   │   ├── new/
-│   │   │   └── page.tsx
-│   │   └── pdf-generate/
-│   ├── invoices/
-│   ├── login/
-│   ├── register/
-│   ├── layout.tsx
-│   └── page.tsx
-├── components/
-│   ├── Header.tsx
-│   └── Footer.tsx
-├── contexts/
-│   └── AuthContext.tsx
-├── lib/
-│   ├── db.ts
-│   ├── auth.ts
-│   ├── middleware.ts
-│   └── models/
-│       ├── User.ts
-│       ├── Invoice.ts
-│       └── AuditLog.ts
-└── package.json
+app/
+  login/ register/ onboarding/          — auth + first-run setup
+  reset-password/ auth/callback/ auth/set-password/  — password reset & invite acceptance
+  dashboard/                            — stats overview
+  masters/  clients/                    — CRUD for issuer & buyer profiles
+  invoices/                             — list (search/filter), new, [id] (view+PDF), [id]/edit, [id]/versions, trash
+  users/                                — admin-only: invite/remove teammates, change roles
+  audit-log/                            — admin-only: full activity log
+  api/invites/                          — server-only: sends Supabase invite emails (needs service role key)
+  api/render-invoice/                   — server-only: renders the invoice HTML (keeps react-dom/server out of the client bundle)
+lib/
+  supabase/{client,server,middleware,admin}.ts  — Supabase client variants for each context
+  invoiceTemplate.tsx                   — the actual invoice layout (React component + HTML serializer)
+  gst.ts                                — GST slab constants + CGST/SGST-vs-IGST calculation
+  numberToWords.ts                      — "Amount in Words" for INR
+  types.ts                              — shared TS types, incl. the Database generic for the Supabase client
+components/
+  InvoiceForm.tsx, MasterForm.tsx, ClientForm.tsx, ItemsEditor.tsx, UsersManager.tsx, ...
+supabase-schema.sql                     — full schema, RLS policies, and RPCs (source of truth for the DB)
 ```
 
-## 📚 API Endpoints
+## Roles
 
-### Authentication
-- `POST /api/auth/register` - Register new user
-- `POST /api/auth/login` - Login user
-- `GET /api/auth/me` - Get current user
+- **admin** — everything a regular member can do, plus: invite/remove teammates and change roles (`/users`), view the audit log (`/audit-log`).
+- **member** (everyone else) — full access to Masters, Clients, and Invoices (create/edit/delete/status-change). No read-only role exists by design — see the audit log if you need an activity trail.
 
-### Invoices
-- `GET /api/invoices` - List invoices (with pagination, search, filters)
-- `GET /api/invoices/:id` - Get invoice details
-- `POST /api/invoices` - Create new invoice (admin, accountant)
-- `PUT /api/invoices/:id` - Update invoice (admin, accountant)
-- `DELETE /api/invoices/:id` - Delete invoice
-- `POST /api/invoices/:id/restore` - Restore deleted invoice (admin)
-- `GET /api/invoices/:id/versions` - Get invoice history
-- `GET /api/invoices/:id/pdf` - Download invoice PDF
+## Deployment
 
-## 👥 User Roles
+See [VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md).
 
-### Admin
-- Full access to all features
-- Hard delete invoices
-- Manage users
-- Restore deleted invoices
+## Architecture reference
 
-### Accountant
-- Create and edit invoices
-- Soft delete invoices
-- Generate and download PDFs
-
-### Viewer
-- Read-only access
-- View and download invoices
-
-## 🗄️ Database Schema
-
-See the SQL schema in [VERCEL_DEPLOYMENT.md](../VERCEL_DEPLOYMENT.md)
-
-## 🚀 Deploy to Vercel
-
-1. **Create Supabase project** (100% FREE)
-   - Sign up at supabase.com
-   - Create project named `invoice-app`
-   - Run SQL schema from `supabase-schema.sql`
-
-2. **Push to GitHub**
-   ```bash
-   git init
-   git add .
-   git commit -m "Initial commit"
-   git remote add origin https://github.com/YOUR_USERNAME/invoice-app.git
-   git push -u origin main
-   ```
-
-3. **Deploy to Vercel**
-   - Go to vercel.com
-   - Import your GitHub repository
-   - Add environment variables (NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, JWT_SECRET)
-   - Deploy!
-
-See full guide: [VERCEL_DEPLOYMENT.md](../VERCEL_DEPLOYMENT.md)
-
-## 💰 Why Supabase?
-
-- ✅ **100% FREE** - 500MB database, 50MB storage
-- ✅ **PostgreSQL** - Better than MySQL
-- ✅ **Built-in Auth** - Optional upgrade to Supabase Auth
-- ✅ **Row Level Security** - Database-level security
-- ✅ **Real-time** - Live subscriptions
-- ✅ **Auto Backups** - 7-day retention
-- ✅ **Great with Vercel** - Perfect integration
-
-## 📄 License
-
-MIT
-
-## 🤝 Contributing
-
-Contributions are welcome! Please feel free to submit a Pull Request.
+See [SUPABASE_MIGRATION.md](SUPABASE_MIGRATION.md) for the schema/RLS/RPC design in detail.

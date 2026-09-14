@@ -1,24 +1,20 @@
 'use client';
 
-import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
-
-interface User {
-  id: string;
-  name: string;
-  email: string;
-  role: 'admin' | 'accountant' | 'viewer';
-}
+import { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
+import type { User } from '@supabase/supabase-js';
+import { createClient } from '@/lib/supabase/client';
+import type { Profile } from '@/lib/types';
 
 interface AuthContextType {
   user: User | null;
+  profile: Profile | null;
   loading: boolean;
-  login: (email: string, password: string) => Promise<any>;
-  register: (name: string, email: string, password: string, role?: string) => Promise<any>;
-  logout: () => void;
+  signOut: () => Promise<void>;
+  refreshProfile: () => Promise<void>;
   isAuthenticated: boolean;
+  hasCompany: boolean;
   isAdmin: boolean;
-  isAccountant: boolean;
-  isViewer: boolean;
+  isSuperuser: boolean;
 }
 
 const AuthContext = createContext<AuthContextType | null>(null);
@@ -32,76 +28,67 @@ export function useAuth() {
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const supabase = createClient();
   const [user, setUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const loadProfile = useCallback(
+    async (uid: string) => {
+      const { data } = await supabase.from('profiles').select('*').eq('id', uid).single();
+      setProfile((data as Profile) ?? null);
+    },
+    [supabase]
+  );
+
   useEffect(() => {
-    checkAuth();
-  }, []);
+    let mounted = true;
 
-  const checkAuth = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      if (token) {
-        const response = await fetch('/api/auth/me', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (response.ok) {
-          const data = await response.json();
-          setUser(data.user);
-        }
-      }
-    } catch (error) {
-      localStorage.removeItem('token');
-    } finally {
+    supabase.auth.getUser().then(async ({ data: { user } }) => {
+      if (!mounted) return;
+      setUser(user);
+      if (user) await loadProfile(user.id);
       setLoading(false);
-    }
-  };
-
-  const login = async (email: string, password: string) => {
-    const response = await fetch('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password }),
     });
-    const data = await response.json();
-    if (response.ok && data.token) {
-      localStorage.setItem('token', data.token);
-      setUser(data.user);
-    }
-    return data;
-  };
 
-  const register = async (
-    name: string,
-    email: string,
-    password: string,
-    role: string = 'viewer'
-  ) => {
-    const response = await fetch('/api/auth/register', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, email, password, role }),
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(async (_event, session) => {
+      setUser(session?.user ?? null);
+      if (session?.user) {
+        await loadProfile(session.user.id);
+      } else {
+        setProfile(null);
+      }
     });
-    return await response.json();
-  };
 
-  const logout = () => {
-    localStorage.removeItem('token');
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, [supabase, loadProfile]);
+
+  const signOut = async () => {
+    await supabase.auth.signOut();
     setUser(null);
+    setProfile(null);
     window.location.href = '/login';
   };
 
-  const value = {
+  const refreshProfile = async () => {
+    if (user) await loadProfile(user.id);
+  };
+
+  const value: AuthContextType = {
     user,
+    profile,
     loading,
-    login,
-    register,
-    logout,
+    signOut,
+    refreshProfile,
     isAuthenticated: !!user,
-    isAdmin: user?.role === 'admin',
-    isAccountant: user?.role === 'accountant',
-    isViewer: user?.role === 'viewer',
+    hasCompany: !!profile?.company_id,
+    isAdmin: profile?.role === 'admin',
+    isSuperuser: !!profile?.is_superuser,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -3,3 +3,16 @@ node_modules
 .env.local
 .DS_Store
 *.log
+
+# next-pwa generated files
+public/sw.js
+public/workbox-*.js
+public/sw.js.map
+public/worker-*.js.map
+
+# TypeScript incremental build cache
+tsconfig.tsbuildinfo
+
+# Stray lockfiles from tools that aren't our package manager (npm)
+bun.lock
+skills-lock.json

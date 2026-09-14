@@ -1,12 +1,11 @@
 import { redirect } from 'next/navigation';
-import { useAuth } from '@/contexts/AuthContext';
+import { createClient } from '@/lib/supabase/server';
 
-export default function HomePage() {
-  const { isAuthenticated } = useAuth();
+export default async function HomePage() {
+  const supabase = createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
 
-  if (isAuthenticated) {
-    redirect('/invoices');
-  } else {
-    redirect('/login');
-  }
+  redirect(user ? '/dashboard' : '/login');
 }
