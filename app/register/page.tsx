@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
 import { createClient } from '@/lib/supabase/client';
@@ -73,6 +74,14 @@ export default function RegisterPage() {
         <InstallPwaPrompt />
 
         <div className="mb-8 text-center">
+          <Image
+            src="/icons/icon-192.png"
+            alt="InvoiceGuru"
+            width={48}
+            height={48}
+            className="mx-auto mb-3 rounded-xl"
+            priority
+          />
           <h1 className="text-2xl font-semibold text-slate-900">Create your account</h1>
           <p className="mt-1 text-sm text-slate-500">You&apos;ll set up your company next</p>
         </div>

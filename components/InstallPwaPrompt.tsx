@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Image from 'next/image';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Button } from '@/components/ui/Button';
 
@@ -71,9 +72,13 @@ export default function InstallPwaPrompt() {
           transition={{ duration: 0.25 }}
           className="mx-auto mb-4 flex w-full max-w-sm items-center gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-sm"
         >
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-sm font-bold text-white">
-            ₹
-          </div>
+          <Image
+            src="/icons/icon-192.png"
+            alt=""
+            width={36}
+            height={36}
+            className="shrink-0 rounded-lg"
+          />
           <div className="flex-1 text-left">
             <p className="text-sm font-medium text-slate-900">Install InvoiceGuru</p>
             <p className="text-xs text-slate-500">
