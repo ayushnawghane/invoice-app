@@ -28,7 +28,20 @@ export default function DownloadPdfButton({ targetId, fileName, invoiceId, invoi
       const node = document.getElementById(targetId);
       if (!node) return;
 
-      const canvas = await html2canvas(node, { scale: 2, useCORS: true, backgroundColor: '#ffffff' });
+      // On mobile, InvoicePaper wraps this node in a CSS `zoom` (< 1) to shrink
+      // the full A4-width invoice down to the screen. html2canvas doesn't
+      // account for an ancestor's zoom correctly, which garbles the captured
+      // text — so reset it to 1 for the capture and restore it afterwards.
+      const zoomHost = node.parentElement;
+      const previousZoom = zoomHost?.style.zoom;
+      if (zoomHost) zoomHost.style.zoom = '1';
+
+      let canvas;
+      try {
+        canvas = await html2canvas(node, { scale: 2, useCORS: true, backgroundColor: '#ffffff' });
+      } finally {
+        if (zoomHost) zoomHost.style.zoom = previousZoom ?? '';
+      }
       const imgData = canvas.toDataURL('image/png');
 
       const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
